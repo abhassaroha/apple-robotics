@@ -114,7 +114,7 @@ public struct ItemDetectionResult: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-public struct SavedCardItem: Codable, Identifiable, Sendable, Equatable {
+public struct SavedCardItem: Codable, Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let label: String
     public let detectedObjects: [String]

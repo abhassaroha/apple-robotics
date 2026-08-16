@@ -261,6 +261,7 @@ struct CatalogueView: View {
 struct ItemsCollectionView: View {
     @ObservedObject var model: ReceiverModel
     @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var selectedItem: SavedCardItem?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -287,39 +288,27 @@ struct ItemsCollectionView: View {
                 .padding()
             } else {
                 List {
-                    ForEach(model.savedItems) { item in
-                        HStack(spacing: 12) {
-                            if let fileName = item.imageFileName,
-                               let img = StorageService.shared.loadImage(fileName: fileName) {
-                                Image(uiImage: img)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: 64, height: 64)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                            } else {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .fill(Color.secondary.opacity(0.2))
-                                    .frame(width: 64, height: 64)
-                                    .overlay {
-                                        Image(systemName: "photo")
-                                            .foregroundStyle(.secondary)
-                                    }
-                            }
-
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(item.label)
-                                    .font(.headline)
-                                TagCloudView(tags: item.detectedObjects)
+                    Section {
+                        ForEach(model.savedItems) { item in
+                            ItemRowView(item: item) {
+                                selectedItem = item
                             }
                         }
-                        .padding(.vertical, 4)
-                    }
-                    .onDelete { indexSet in
-                        for index in indexSet {
-                            let item = model.savedItems[index]
-                            model.deleteItem(id: item.id)
+                        .onDelete { indexSet in
+                            for index in indexSet {
+                                let item = model.savedItems[index]
+                                model.deleteItem(id: item.id)
+                            }
                         }
+                    } header: {
+                        Text("Double-tap or press 'Show Details' on any item to view details.")
+                            .font(.caption2)
+                            .textCase(nil)
+                            .foregroundStyle(.secondary)
                     }
+                }
+                .navigationDestination(item: $selectedItem) { item in
+                    CardItemDetailView(item: item, model: model)
                 }
             }
         }
@@ -346,6 +335,343 @@ struct ItemsCollectionView: View {
                     await model.processManualCardImage(image)
                 }
             }
+        }
+    }
+}
+
+// MARK: - Item Row View
+
+struct ItemRowView: View {
+    let item: SavedCardItem
+    let onShowDetails: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let fileName = item.imageFileName,
+               let img = StorageService.shared.loadImage(fileName: fileName) {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 64, height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+                    )
+            } else {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.secondary.opacity(0.2))
+                    .frame(width: 64, height: 64)
+                    .overlay {
+                        Image(systemName: "photo")
+                            .foregroundStyle(.secondary)
+                    }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center) {
+                    Text(item.label)
+                        .font(.headline)
+                    Spacer()
+                    Button {
+                        onShowDetails()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "info.circle.fill")
+                                .font(.caption)
+                            Text("Show Details")
+                                .font(.caption.bold())
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.bold())
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Color.blue.opacity(0.12), in: Capsule())
+                        .foregroundStyle(Color.blue)
+                    }
+                    .buttonStyle(.borderless)
+                }
+
+                TagCloudView(tags: item.detectedObjects)
+            }
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            onShowDetails()
+        }
+        .contextMenu {
+            Button {
+                onShowDetails()
+            } label: {
+                Label("Show Details", systemImage: "info.circle")
+            }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button {
+                onShowDetails()
+            } label: {
+                Label("Show Details", systemImage: "info.circle")
+            }
+            .tint(.blue)
+        }
+    }
+}
+
+// MARK: - Card Item Detail View
+
+struct CardItemDetailView: View {
+    let item: SavedCardItem
+    @ObservedObject var model: ReceiverModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var showingDeleteAlert = false
+    @State private var copiedId = false
+
+    private var cardImage: UIImage? {
+        guard let fileName = item.imageFileName else { return nil }
+        return StorageService.shared.loadImage(fileName: fileName)
+    }
+
+    private var formattedDate: String {
+        let date = Date(timeIntervalSince1970: item.timestamp)
+        return date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    private var matchingCards: [(card: SavedCardItem, common: [String])] {
+        let currentLower = Set(item.detectedObjects.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        return model.savedItems
+            .filter { $0.id != item.id }
+            .map { other in
+                let otherLower = Set(other.detectedObjects.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+                let commonLower = currentLower.intersection(otherLower)
+                let common = item.detectedObjects.filter { commonLower.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+                return (card: other, common: common)
+            }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                // Card Hero Image
+                if let image = cardImage {
+                    VStack(alignment: .center) {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity)
+                            .frame(maxHeight: 280)
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                            .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16)
+                                    .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+                            )
+                    }
+                    .frame(maxWidth: .infinity)
+                } else {
+                    RoundedRectangle(cornerRadius: 16)
+                        .fill(Color.secondary.opacity(0.1))
+                        .frame(height: 180)
+                        .overlay {
+                            VStack(spacing: 8) {
+                                Image(systemName: "photo")
+                                    .font(.system(size: 40))
+                                    .foregroundStyle(.secondary)
+                                Text("No Image Recorded")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                }
+
+                // Header Info Card
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.label)
+                                .font(.title2.bold())
+                            Text("Captured: \(formattedDate)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 4) {
+                            Text("\(item.detectedObjects.count)")
+                                .font(.title2.bold())
+                                .foregroundStyle(.blue)
+                            Text("Objects")
+                                .font(.caption2.bold())
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+                    }
+
+                    Divider()
+
+                    // ID row
+                    HStack {
+                        Text("Item ID:")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(item.id)
+                            .font(.caption.monospaced())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button {
+                            UIPasteboard.general.string = item.id
+                            copiedId = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                                copiedId = false
+                            }
+                        } label: {
+                            Image(systemName: copiedId ? "checkmark" : "doc.on.doc")
+                                .font(.caption)
+                                .foregroundStyle(copiedId ? .green : .blue)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                .padding()
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+
+                // Detected Objects Section
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Image(systemName: "sparkle.magnifyingglass")
+                            .foregroundStyle(.blue)
+                        Text("Detected Objects (\(item.detectedObjects.count))")
+                            .font(.headline)
+                    }
+
+                    if item.detectedObjects.isEmpty {
+                        Text("No objects were detected on this card.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 4)
+                    } else {
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                            ForEach(Array(item.detectedObjects.enumerated()), id: \.offset) { index, objectName in
+                                let catDesc = model.catalogueItems.first(where: {
+                                    $0.name.localizedCaseInsensitiveCompare(objectName) == .orderedSame
+                                })?.description
+
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text("#\(index + 1)")
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.blue.opacity(0.15), in: Capsule())
+                                            .foregroundStyle(.blue)
+                                        Spacer()
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.green)
+                                    }
+
+                                    Text(objectName)
+                                        .font(.subheadline.bold())
+                                        .foregroundStyle(.primary)
+
+                                    if let desc = catDesc, !desc.isEmpty {
+                                        Text(desc)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.blue.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(Color.blue.opacity(0.2), lineWidth: 1)
+                                )
+                            }
+                        }
+                    }
+                }
+                .padding()
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+
+                // Pairwise Match Relationships
+                if !matchingCards.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Image(systemName: "link")
+                                .foregroundStyle(.purple)
+                            Text("Pairwise Card Matches (\(matchingCards.count))")
+                                .font(.headline)
+                        }
+
+                        ForEach(matchingCards, id: \.card.id) { match in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(match.card.label)
+                                        .font(.subheadline.bold())
+                                    Spacer()
+                                    if match.common.isEmpty {
+                                        Text("0 common")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.red)
+                                    } else {
+                                        Text("\(match.common.count) common")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.green)
+                                    }
+                                }
+
+                                if match.common.isEmpty {
+                                    Text("No common objects with this card")
+                                        .font(.caption2)
+                                        .foregroundStyle(.red.opacity(0.8))
+                                } else {
+                                    TagCloudView(tags: match.common, color: .green)
+                                }
+                            }
+                            .padding(10)
+                            .background(match.common.isEmpty ? Color.red.opacity(0.06) : Color.green.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(match.common.isEmpty ? Color.red.opacity(0.3) : Color.green.opacity(0.3), lineWidth: 1)
+                            )
+                        }
+                    }
+                    .padding()
+                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
+
+                // Delete Action Button
+                Button(role: .destructive) {
+                    showingDeleteAlert = true
+                } label: {
+                    HStack {
+                        Image(systemName: "trash")
+                        Text("Delete Card")
+                    }
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .padding(.top, 8)
+            }
+            .padding()
+        }
+        .navigationTitle(item.label)
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("Delete \(item.label)?", isPresented: $showingDeleteAlert) {
+            Button("Delete", role: .destructive) {
+                model.deleteItem(id: item.id)
+                dismiss()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This will permanently remove this card and its captured image.")
         }
     }
 }

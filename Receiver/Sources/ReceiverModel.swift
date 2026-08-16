@@ -36,7 +36,20 @@ final class ReceiverModel: ObservableObject {
     func start() {
         peer.start()
         statusText = "Advertising as \(UIDevice.current.name)"
-        AppLogger.shared.log(.receiver, "Receiver started advertising as '\(UIDevice.current.name)'")
+
+        AppLogger.shared.log(.receiver, "═════════════════════════════════════════════════")
+        AppLogger.shared.log(.receiver, "🚀 [STARTUP] Receiver App Initializing...")
+        AppLogger.shared.log(.receiver, "• Device Name: '\(UIDevice.current.name)'")
+        AppLogger.shared.log(.receiver, "• OS: \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
+        AppLogger.shared.log(.receiver, "• Multipeer Connectivity: Advertising as '\(UIDevice.current.name)' (Service: '\(RoboticsProtocolConstants.serviceType)')")
+        AppLogger.shared.log(.receiver, "• Storage State: \(catalogueItems.count) catalogue items, \(savedItems.count) saved cards loaded")
+        
+        // Log Vision Service configuration and mode diagnostics
+        vision.logStartupConfiguration()
+
+        AppLogger.shared.log(.receiver, "🚀 [STARTUP] Receiver App Ready & Awaiting Transmitter Connection")
+        AppLogger.shared.log(.receiver, "═════════════════════════════════════════════════")
+
         eventsTask = Task { [weak self] in
             guard let self else { return }
             for await event in peer.events {
@@ -50,7 +63,7 @@ final class ReceiverModel: ObservableObject {
         self.catalogueItems = loadedCat
         self.catalogueImage = loadedImg
         self.savedItems = storage.loadItems()
-        AppLogger.shared.log(.receiver, "Initial load complete: \(catalogueItems.count) catalogue items, \(savedItems.count) saved cards.")
+        AppLogger.shared.log(.storage, "Initial load complete: \(catalogueItems.count) catalogue items, \(savedItems.count) saved cards.")
     }
 
     // MARK: - Event Handling

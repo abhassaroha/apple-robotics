@@ -31,19 +31,41 @@ public final class GeminiVisionService: @unchecked Sendable {
 
     private init() {}
 
+    // MARK: - Key & Mode Resolution Diagnostics
+
+    public var apiKeyResolution: (source: String, key: String) {
+        if let key = UserDefaults.standard.string(forKey: userDefaultsKey),
+           !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return ("UserDefaults [\(userDefaultsKey)]", key.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if let envKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"],
+           !envKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return ("Environment Variable [GEMINI_API_KEY]", envKey.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return ("None (Not Found)", "")
+    }
+
+    public func maskedKey(_ key: String) -> String {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "<None>" }
+        if trimmed.count > 8 {
+            let prefix = trimmed.prefix(4)
+            let suffix = trimmed.suffix(4)
+            return "\(prefix)...\(suffix) (length: \(trimmed.count))"
+        } else {
+            return "*** (length: \(trimmed.count))"
+        }
+    }
+
     public var apiKey: String {
         get {
-            if let key = UserDefaults.standard.string(forKey: userDefaultsKey), !key.isEmpty {
-                return key
-            }
-            if let envKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"], !envKey.isEmpty {
-                return envKey
-            }
-            return ""
+            apiKeyResolution.key
         }
         set {
-            UserDefaults.standard.set(newValue, forKey: userDefaultsKey)
-            AppLogger.shared.log(.vision, "Updated Gemini API Key (length: \(newValue.count))")
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            UserDefaults.standard.set(trimmed, forKey: userDefaultsKey)
+            AppLogger.shared.log(.vision, "🔑 Updated Gemini API Key in UserDefaults: \(maskedKey(trimmed))")
+            logCurrentOperatingMode()
         }
     }
 
@@ -53,7 +75,46 @@ public final class GeminiVisionService: @unchecked Sendable {
         }
         set {
             UserDefaults.standard.set(newValue, forKey: mockModeKey)
-            AppLogger.shared.log(.vision, "Gemini Mock Mode set to: \(newValue)")
+            AppLogger.shared.log(.vision, "⚙️ Gemini Mock Mode setting changed to: \(newValue)")
+            logCurrentOperatingMode()
+        }
+    }
+
+    public func logStartupConfiguration() {
+        let resolution = apiKeyResolution
+        let mock = isMockMode
+        let masked = maskedKey(resolution.key)
+
+        AppLogger.shared.log(.vision, "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+        AppLogger.shared.log(.vision, "🧠 [VISION CONFIG] Initializing Gemini Vision Service")
+        AppLogger.shared.log(.vision, "• Model Target: \(modelName)")
+        AppLogger.shared.log(.vision, "• API Key Source: \(resolution.source)")
+        if resolution.key.isEmpty {
+            AppLogger.shared.log(.vision, "• API Key Status: ❌ NOT CONFIGURED (checked UserDefaults and GEMINI_API_KEY env)")
+        } else {
+            AppLogger.shared.log(.vision, "• API Key Status: ✅ CONFIGURED: \(masked) via \(resolution.source)")
+        }
+        AppLogger.shared.log(.vision, "• Mock Mode Toggle: \(mock ? "ENABLED (UserDefaults: \(mockModeKey)=true)" : "DISABLED")")
+
+        if mock {
+            AppLogger.shared.log(.vision, "🔮 [ACTIVE VISION MODE: MOCK] Vision logic will use OFFLINE SIMULATION (Mock Mode is switched ON in Settings).")
+        } else if resolution.key.isEmpty {
+            AppLogger.shared.log(.vision, "🔮 [ACTIVE VISION MODE: MOCK] Vision logic will use OFFLINE SIMULATION (No API key found in UserDefaults or Environment).")
+        } else {
+            AppLogger.shared.log(.vision, "🌐 [ACTIVE VISION MODE: LIVE API] Vision logic is ACTIVE and connected to Google Gemini API (\(modelName)).")
+        }
+        AppLogger.shared.log(.vision, "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+    }
+
+    public func logCurrentOperatingMode() {
+        let resolution = apiKeyResolution
+        let mock = isMockMode
+        if mock {
+            AppLogger.shared.log(.vision, "🔮 [CURRENT VISION MODE: MOCK] Simulation active (Mock Mode toggle is ON).")
+        } else if resolution.key.isEmpty {
+            AppLogger.shared.log(.vision, "🔮 [CURRENT VISION MODE: MOCK] Simulation active (No API key configured).")
+        } else {
+            AppLogger.shared.log(.vision, "🌐 [CURRENT VISION MODE: LIVE API] Live inference enabled via Gemini API (\(modelName)).")
         }
     }
 
@@ -61,12 +122,12 @@ public final class GeminiVisionService: @unchecked Sendable {
 
     public func extractCatalogue(from imageJPEG: Data) async throws -> [CatalogueItem] {
         let startTime = Date()
-        AppLogger.shared.log(.vision, "Extracting catalogue from image (\(imageJPEG.count / 1024) KB)...")
+        let resolution = apiKeyResolution
+        let useMock = isMockMode || resolution.key.isEmpty
 
-        if isMockMode || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if apiKey.isEmpty && !isMockMode {
-                AppLogger.shared.log(.vision, "No API key found; falling back to simulated extraction for testing.")
-            }
+        if useMock {
+            let reason = isMockMode ? "Mock mode explicitly enabled in settings" : "No API key configured (checked UserDefaults and GEMINI_API_KEY env)"
+            AppLogger.shared.log(.vision, "🔮 [VISION MODE: MOCK] Extracting catalogue using offline simulation (\(imageJPEG.count / 1024) KB image). Reason: \(reason).")
             try await Task.sleep(nanoseconds: 800_000_000) // Simulate network latency
             let mockItems: [CatalogueItem] = [
                 .init(name: "Ghost", description: "White ghost icon"),
@@ -84,9 +145,11 @@ public final class GeminiVisionService: @unchecked Sendable {
                 .init(name: "Dragon", description: "Green winged dragon")
             ]
             let duration = Date().timeIntervalSince(startTime)
-            AppLogger.shared.log(.vision, "[MOCK] Extracted \(mockItems.count) catalogue items in \(String(format: "%.2f", duration))s: [\(mockItems.map(\.name).joined(separator: ", "))]")
+            AppLogger.shared.log(.vision, "🔮 [VISION MODE: MOCK] Extracted \(mockItems.count) catalogue items in \(String(format: "%.2f", duration))s: [\(mockItems.map(\.name).joined(separator: ", "))]")
             return mockItems
         }
+
+        AppLogger.shared.log(.vision, "🌐 [VISION MODE: LIVE API] Extracting catalogue via Google Gemini API (\(modelName)) using key from \(resolution.source) (\(imageJPEG.count / 1024) KB image)...")
 
         let prompt = """
         Analyze this reference image which contains a legend or collection of icons with their text names/labels.
@@ -105,7 +168,7 @@ public final class GeminiVisionService: @unchecked Sendable {
         let rawJSON = try await callGeminiVision(prompt: prompt, imageJPEG: imageJPEG)
         let items = try parseCatalogueResponse(rawJSON)
         let duration = Date().timeIntervalSince(startTime)
-        AppLogger.shared.log(.vision, "Successfully extracted \(items.count) catalogue item(s) in \(String(format: "%.2f", duration))s: [\(items.map(\.name).joined(separator: ", "))]")
+        AppLogger.shared.log(.vision, "🌐 [VISION MODE: LIVE API] Successfully extracted \(items.count) catalogue item(s) in \(String(format: "%.2f", duration))s: [\(items.map(\.name).joined(separator: ", "))]")
         return items
     }
 
@@ -114,12 +177,12 @@ public final class GeminiVisionService: @unchecked Sendable {
     public func detectObjects(in imageJPEG: Data, against catalogue: [CatalogueItem]) async throws -> [String] {
         let startTime = Date()
         let catalogueNames = catalogue.map { $0.name }
-        AppLogger.shared.log(.vision, "Detecting objects in card image (\(imageJPEG.count / 1024) KB) against \(catalogue.count) catalogue item(s)...")
+        let resolution = apiKeyResolution
+        let useMock = isMockMode || resolution.key.isEmpty
 
-        if isMockMode || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if apiKey.isEmpty && !isMockMode {
-                AppLogger.shared.log(.vision, "No API key found; falling back to simulated card detection.")
-            }
+        if useMock {
+            let reason = isMockMode ? "Mock mode explicitly enabled in settings" : "No API key configured (checked UserDefaults and GEMINI_API_KEY env)"
+            AppLogger.shared.log(.vision, "🔮 [VISION MODE: MOCK] Detecting objects using offline simulation (\(imageJPEG.count / 1024) KB image, \(catalogue.count) catalogue items). Reason: \(reason).")
             try await Task.sleep(nanoseconds: 700_000_000)
 
             // Select 4-6 random objects from catalogue for simulation
@@ -128,9 +191,11 @@ public final class GeminiVisionService: @unchecked Sendable {
             let detected = Array(pool.shuffled().prefix(sampleCount))
 
             let duration = Date().timeIntervalSince(startTime)
-            AppLogger.shared.log(.vision, "[MOCK] Detected \(detected.count) object(s) in \(String(format: "%.2f", duration))s: [\(detected.joined(separator: ", "))]")
+            AppLogger.shared.log(.vision, "🔮 [VISION MODE: MOCK] Detected \(detected.count) object(s) in \(String(format: "%.2f", duration))s: [\(detected.joined(separator: ", "))]")
             return detected
         }
+
+        AppLogger.shared.log(.vision, "🌐 [VISION MODE: LIVE API] Detecting objects via Gemini API (\(modelName)) against \(catalogue.count) catalogue item(s)...")
 
         let catalogueListString = catalogueNames.joined(separator: ", ")
         let prompt = """
