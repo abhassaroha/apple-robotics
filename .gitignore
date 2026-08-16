@@ -1,0 +1,43 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Xcode & Apple Development
+xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcuserdatad
+*.xcscmblueprint
+*.xcbkptlist
+*.xcresult
+
+# Build artifacts & DerivedData
+DerivedData/
+build/
+build_catalyst/
+build_device/
+build_mac/
+*.dSYM/
+*.dSYM.zip
+*.ipa
+*.app
+
+# Swift Package Manager
+.build/
+.swiftpm/xcode/package.xcworkspace/xcuserdata/
+
+# Code Coverage & Profiling
+*.gcda
+*.gcno
+*.gcov
+
+# Editor & IDE artifacts
+.idea/
+*.swp
+*.swo
+*~

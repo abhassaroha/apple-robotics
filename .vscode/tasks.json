@@ -1,0 +1,49 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build & Launch Receiver (Mac)",
+      "type": "shell",
+      "command": "./task.sh run-receiver",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": ["$xcode"]
+    },
+    {
+      "label": "Build Receiver (Mac Catalyst)",
+      "type": "shell",
+      "command": "./task.sh build-receiver-mac",
+      "group": "build",
+      "problemMatcher": ["$xcode"]
+    },
+    {
+      "label": "Build Receiver (iOS)",
+      "type": "shell",
+      "command": "./task.sh build-receiver-ios",
+      "group": "build",
+      "problemMatcher": ["$xcode"]
+    },
+    {
+      "label": "Build Transmitter (iOS)",
+      "type": "shell",
+      "command": "./task.sh build-transmitter-ios",
+      "group": "build",
+      "problemMatcher": ["$xcode"]
+    },
+    {
+      "label": "Run Tests",
+      "type": "shell",
+      "command": "./task.sh test",
+      "group": "test",
+      "problemMatcher": ["$swiftc"]
+    },
+    {
+      "label": "Regenerate Xcode Projects (XcodeGen)",
+      "type": "shell",
+      "command": "./task.sh regen",
+      "problemMatcher": []
+    }
+  ]
+}
