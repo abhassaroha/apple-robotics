@@ -283,6 +283,76 @@ final class ReceiverModel: ObservableObject {
         isProcessing = false
     }
 
+    public func reidentifyItem(id: String) async {
+        guard let item = savedItems.first(where: { $0.id == id }),
+              let fileName = item.imageFileName,
+              let imageData = storage.loadImageData(fileName: fileName) else {
+            AppLogger.shared.log(.receiver, "Cannot re-identify item \(id): missing image data or item not found")
+            return
+        }
+
+        isProcessing = true
+        processingStatus = "Re-identifying objects on \(item.label)..."
+        statusText = "Re-identifying \(item.label)..."
+        AppLogger.shared.log(.receiver, "🔄 Re-running vision object identification for '\(item.label)' (\(id))...")
+
+        do {
+            let detected = try await vision.detectObjects(in: imageData, against: catalogueItems)
+            if let updated = storage.updateCardItem(id: id, detectedObjects: detected) {
+                if let index = savedItems.firstIndex(where: { $0.id == id }) {
+                    savedItems[index] = updated
+                }
+                statusText = "Re-identified \(updated.label) (\(detected.count) objects)"
+                processingStatus = "Updated \(updated.label) with \(detected.count) objects"
+                AppLogger.shared.log(.receiver, "✅ Successfully re-identified '\(updated.label)': [\(detected.joined(separator: ", "))]")
+                if validationReport != nil {
+                    validatePairs()
+                }
+            }
+        } catch {
+            statusText = "Re-identification failed: \(error.localizedDescription)"
+            processingStatus = "Error: \(error.localizedDescription)"
+            AppLogger.shared.log(.receiver, "❌ Re-identification failed for '\(item.label)': \(error.localizedDescription)")
+        }
+
+        isProcessing = false
+    }
+
+    public func removeObject(named objectName: String, fromItemId id: String) {
+        guard let index = savedItems.firstIndex(where: { $0.id == id }) else { return }
+        let currentItem = savedItems[index]
+        let updatedObjects = currentItem.detectedObjects.filter {
+            $0.caseInsensitiveCompare(objectName) != .orderedSame
+        }
+        if let updated = storage.updateCardItem(id: id, detectedObjects: updatedObjects) {
+            savedItems[index] = updated
+            AppLogger.shared.log(.receiver, "🗑️ Removed '\(objectName)' from item '\(updated.label)' (\(id)). Remaining: \(updated.detectedObjects.count)")
+            if validationReport != nil {
+                validatePairs()
+            }
+        }
+    }
+
+    public func addObject(named objectName: String, toItemId id: String) {
+        guard let index = savedItems.firstIndex(where: { $0.id == id }) else { return }
+        let currentItem = savedItems[index]
+        let trimmed = objectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        // Check if already present
+        if currentItem.detectedObjects.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return
+        }
+        var updatedObjects = currentItem.detectedObjects
+        updatedObjects.append(trimmed)
+        if let updated = storage.updateCardItem(id: id, detectedObjects: updatedObjects) {
+            savedItems[index] = updated
+            AppLogger.shared.log(.receiver, "➕ Added '\(trimmed)' to item '\(updated.label)' (\(id)). Total: \(updated.detectedObjects.count)")
+            if validationReport != nil {
+                validatePairs()
+            }
+        }
+    }
+
     public func dismissMatchModal() {
         showingMatchModal = false
     }

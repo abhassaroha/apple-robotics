@@ -69,6 +69,7 @@ struct ReceiverRootView: View {
             if let match = model.activeMatchInfo {
                 ReceiverDuplicateMatchModalView(
                     matchInfo: match,
+                    model: model,
                     onDismiss: { model.dismissMatchModal() }
                 )
             }
@@ -261,7 +262,6 @@ struct CatalogueView: View {
 struct ItemsCollectionView: View {
     @ObservedObject var model: ReceiverModel
     @State private var selectedPhotoItem: PhotosPickerItem?
-    @State private var selectedItem: SavedCardItem?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -290,8 +290,8 @@ struct ItemsCollectionView: View {
                 List {
                     Section {
                         ForEach(model.savedItems) { item in
-                            ItemRowView(item: item) {
-                                selectedItem = item
+                            NavigationLink(value: item) {
+                                ItemRowView(item: item)
                             }
                         }
                         .onDelete { indexSet in
@@ -301,13 +301,13 @@ struct ItemsCollectionView: View {
                             }
                         }
                     } header: {
-                        Text("Double-tap or press 'Show Details' on any item to view details.")
+                        Text("Tap any card to view its details and explore matching cards.")
                             .font(.caption2)
                             .textCase(nil)
                             .foregroundStyle(.secondary)
                     }
                 }
-                .navigationDestination(item: $selectedItem) { item in
+                .navigationDestination(for: SavedCardItem.self) { item in
                     CardItemDetailView(item: item, model: model)
                 }
             }
@@ -343,7 +343,6 @@ struct ItemsCollectionView: View {
 
 struct ItemRowView: View {
     let item: SavedCardItem
-    let onShowDetails: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
@@ -352,7 +351,7 @@ struct ItemRowView: View {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: 64, height: 64)
+                    .frame(width: 56, height: 56)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8)
@@ -361,7 +360,7 @@ struct ItemRowView: View {
             } else {
                 RoundedRectangle(cornerRadius: 8)
                     .fill(Color.secondary.opacity(0.2))
-                    .frame(width: 64, height: 64)
+                    .frame(width: 56, height: 56)
                     .overlay {
                         Image(systemName: "photo")
                             .foregroundStyle(.secondary)
@@ -373,48 +372,15 @@ struct ItemRowView: View {
                     Text(item.label)
                         .font(.headline)
                     Spacer()
-                    Button {
-                        onShowDetails()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "info.circle.fill")
-                                .font(.caption)
-                            Text("Show Details")
-                                .font(.caption.bold())
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.bold())
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(Color.blue.opacity(0.12), in: Capsule())
-                        .foregroundStyle(Color.blue)
-                    }
-                    .buttonStyle(.borderless)
+                    Text("\(item.detectedObjects.count) objects")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.secondary)
                 }
 
                 TagCloudView(tags: item.detectedObjects)
             }
         }
         .padding(.vertical, 4)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            onShowDetails()
-        }
-        .contextMenu {
-            Button {
-                onShowDetails()
-            } label: {
-                Label("Show Details", systemImage: "info.circle")
-            }
-        }
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            Button {
-                onShowDetails()
-            } label: {
-                Label("Show Details", systemImage: "info.circle")
-            }
-            .tint(.blue)
-        }
     }
 }
 
@@ -426,25 +392,32 @@ struct CardItemDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showingDeleteAlert = false
     @State private var copiedId = false
+    @State private var showingAddObjectSheet = false
+    @State private var objectToDelete: String? = nil
+    @State private var showingDeleteObjectAlert = false
+
+    private var currentItem: SavedCardItem {
+        model.savedItems.first(where: { $0.id == item.id }) ?? item
+    }
 
     private var cardImage: UIImage? {
-        guard let fileName = item.imageFileName else { return nil }
+        guard let fileName = currentItem.imageFileName else { return nil }
         return StorageService.shared.loadImage(fileName: fileName)
     }
 
     private var formattedDate: String {
-        let date = Date(timeIntervalSince1970: item.timestamp)
+        let date = Date(timeIntervalSince1970: currentItem.timestamp)
         return date.formatted(date: .abbreviated, time: .shortened)
     }
 
     private var matchingCards: [(card: SavedCardItem, common: [String])] {
-        let currentLower = Set(item.detectedObjects.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        let currentLower = Set(currentItem.detectedObjects.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
         return model.savedItems
-            .filter { $0.id != item.id }
+            .filter { $0.id != currentItem.id }
             .map { other in
                 let otherLower = Set(other.detectedObjects.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
                 let commonLower = currentLower.intersection(otherLower)
-                let common = item.detectedObjects.filter { commonLower.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+                let common = currentItem.detectedObjects.filter { commonLower.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
                 return (card: other, common: common)
             }
     }
@@ -452,6 +425,24 @@ struct CardItemDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                // Processing Status Banner if active
+                if model.isProcessing {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(model.processingStatus.isEmpty ? "Re-identifying objects..." : model.processingStatus)
+                            .font(.subheadline)
+                            .foregroundStyle(.blue)
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color.blue.opacity(0.3), lineWidth: 1)
+                    )
+                }
+
                 // Card Hero Image
                 if let image = cardImage {
                     VStack(alignment: .center) {
@@ -488,7 +479,7 @@ struct CardItemDetailView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(item.label)
+                            Text(currentItem.label)
                                 .font(.title2.bold())
                             Text("Captured: \(formattedDate)")
                                 .font(.caption)
@@ -496,7 +487,7 @@ struct CardItemDetailView: View {
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 4) {
-                            Text("\(item.detectedObjects.count)")
+                            Text("\(currentItem.detectedObjects.count)")
                                 .font(.title2.bold())
                                 .foregroundStyle(.blue)
                             Text("Objects")
@@ -515,13 +506,13 @@ struct CardItemDetailView: View {
                         Text("Item ID:")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text(item.id)
+                        Text(currentItem.id)
                             .font(.caption.monospaced())
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer()
                         Button {
-                            UIPasteboard.general.string = item.id
+                            UIPasteboard.general.string = currentItem.id
                             copiedId = true
                             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                                 copiedId = false
@@ -542,18 +533,56 @@ struct CardItemDetailView: View {
                     HStack {
                         Image(systemName: "sparkle.magnifyingglass")
                             .foregroundStyle(.blue)
-                        Text("Detected Objects (\(item.detectedObjects.count))")
+                        Text("Detected Objects (\(currentItem.detectedObjects.count))")
                             .font(.headline)
+                        Spacer()
+                        Button {
+                            showingAddObjectSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus")
+                                Text("Add")
+                            }
+                            .font(.caption.bold())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.green.opacity(0.15), in: Capsule())
+                            .foregroundStyle(.green)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            Task {
+                                await model.reidentifyItem(id: currentItem.id)
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if model.isProcessing {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                }
+                                Text("Refresh")
+                            }
+                            .font(.caption.bold())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.blue.opacity(0.12), in: Capsule())
+                            .foregroundStyle(.blue)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.isProcessing || currentItem.imageFileName == nil)
                     }
 
-                    if item.detectedObjects.isEmpty {
-                        Text("No objects were detected on this card.")
+                    if currentItem.detectedObjects.isEmpty {
+                        Text("No objects are currently listed on this card.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 4)
                     } else {
                         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                            ForEach(Array(item.detectedObjects.enumerated()), id: \.offset) { index, objectName in
+                            ForEach(Array(currentItem.detectedObjects.enumerated()), id: \.offset) { index, objectName in
                                 let catDesc = model.catalogueItems.first(where: {
                                     $0.name.localizedCaseInsensitiveCompare(objectName) == .orderedSame
                                 })?.description
@@ -567,9 +596,17 @@ struct CardItemDetailView: View {
                                             .background(Color.blue.opacity(0.15), in: Capsule())
                                             .foregroundStyle(.blue)
                                         Spacer()
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.caption)
-                                            .foregroundStyle(.green)
+                                        Button {
+                                            objectToDelete = objectName
+                                            showingDeleteObjectAlert = true
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .font(.caption2)
+                                                .foregroundStyle(.red)
+                                                .padding(5)
+                                                .background(Color.red.opacity(0.12), in: Circle())
+                                        }
+                                        .buttonStyle(.plain)
                                     }
 
                                     Text(objectName)
@@ -593,6 +630,23 @@ struct CardItemDetailView: View {
                             }
                         }
                     }
+
+                    // Add Object Button under grid
+                    Button {
+                        showingAddObjectSheet = true
+                    } label: {
+                        HStack {
+                            Image(systemName: "plus.circle.fill")
+                            Text("Add Object from Catalogue")
+                        }
+                        .font(.subheadline.bold())
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                        .foregroundStyle(.green)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
                 }
                 .padding()
                 .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
@@ -605,39 +659,17 @@ struct CardItemDetailView: View {
                                 .foregroundStyle(.purple)
                             Text("Pairwise Card Matches (\(matchingCards.count))")
                                 .font(.headline)
+                            Spacer()
+                            Text("Tap to view details")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
 
                         ForEach(matchingCards, id: \.card.id) { match in
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text(match.card.label)
-                                        .font(.subheadline.bold())
-                                    Spacer()
-                                    if match.common.isEmpty {
-                                        Text("0 common")
-                                            .font(.caption.bold())
-                                            .foregroundStyle(.red)
-                                    } else {
-                                        Text("\(match.common.count) common")
-                                            .font(.caption.bold())
-                                            .foregroundStyle(.green)
-                                    }
-                                }
-
-                                if match.common.isEmpty {
-                                    Text("No common objects with this card")
-                                        .font(.caption2)
-                                        .foregroundStyle(.red.opacity(0.8))
-                                } else {
-                                    TagCloudView(tags: match.common, color: .green)
-                                }
+                            NavigationLink(value: match.card) {
+                                MatchingCardRowView(match: match)
                             }
-                            .padding(10)
-                            .background(match.common.isEmpty ? Color.red.opacity(0.06) : Color.green.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .stroke(match.common.isEmpty ? Color.red.opacity(0.3) : Color.green.opacity(0.3), lineWidth: 1)
-                            )
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding()
@@ -662,17 +694,256 @@ struct CardItemDetailView: View {
             }
             .padding()
         }
-        .navigationTitle(item.label)
+        .navigationTitle(currentItem.label)
         .navigationBarTitleDisplayMode(.inline)
-        .alert("Delete \(item.label)?", isPresented: $showingDeleteAlert) {
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task {
+                        await model.reidentifyItem(id: currentItem.id)
+                    }
+                } label: {
+                    if model.isProcessing {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                .disabled(model.isProcessing || currentItem.imageFileName == nil)
+            }
+        }
+        .alert("Delete Object?", isPresented: $showingDeleteObjectAlert, presenting: objectToDelete) { obj in
+            Button("Delete \(obj)", role: .destructive) {
+                model.removeObject(named: obj, fromItemId: currentItem.id)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { obj in
+            Text("Are you sure you want to remove '\(obj)' from \(currentItem.label)?")
+        }
+        .alert("Delete \(currentItem.label)?", isPresented: $showingDeleteAlert) {
             Button("Delete", role: .destructive) {
-                model.deleteItem(id: item.id)
+                model.deleteItem(id: currentItem.id)
                 dismiss()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This will permanently remove this card and its captured image.")
         }
+        .sheet(isPresented: $showingAddObjectSheet) {
+            AddCatalogueObjectSheet(
+                item: currentItem,
+                catalogueItems: model.catalogueItems,
+                onAdd: { selectedName in
+                    model.addObject(named: selectedName, toItemId: currentItem.id)
+                }
+            )
+        }
+    }
+}
+
+// MARK: - Add Catalogue Object Sheet
+
+struct AddCatalogueObjectSheet: View {
+    let item: SavedCardItem
+    let catalogueItems: [CatalogueItem]
+    let onAdd: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var searchText = ""
+    @State private var customObjectName = ""
+
+    private var existingLower: Set<String> {
+        Set(item.detectedObjects.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+    }
+
+    private var filteredCatalogue: [CatalogueItem] {
+        if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return catalogueItems
+        }
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return catalogueItems.filter {
+            $0.name.lowercased().contains(query) || ($0.description?.lowercased().contains(query) ?? false)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if catalogueItems.isEmpty {
+                    Section {
+                        VStack(alignment: .center, spacing: 12) {
+                            Image(systemName: "tray")
+                                .font(.system(size: 36))
+                                .foregroundStyle(.secondary)
+                            Text("No Catalogue Items")
+                                .font(.headline)
+                            Text("No items found in catalogue. You can enter a custom object name below or extract a catalogue first.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                    }
+                } else {
+                    Section("Catalogue Objects (\(catalogueItems.count))") {
+                        ForEach(filteredCatalogue, id: \.name) { catItem in
+                            let isAlreadyAdded = existingLower.contains(catItem.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(catItem.name)
+                                        .font(.body.bold())
+                                        .foregroundStyle(isAlreadyAdded ? .secondary : .primary)
+                                    if let desc = catItem.description, !desc.isEmpty {
+                                        Text(desc)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+
+                                Spacer()
+
+                                if isAlreadyAdded {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "checkmark")
+                                        Text("Added")
+                                    }
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.secondary.opacity(0.12), in: Capsule())
+                                } else {
+                                    Button {
+                                        onAdd(catItem.name)
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "plus")
+                                            Text("Add")
+                                        }
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Color.blue, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+
+                Section("Add Custom Object") {
+                    HStack {
+                        TextField("Object name...", text: $customObjectName)
+                            .autocorrectionDisabled()
+                        Button("Add") {
+                            let trimmed = customObjectName.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty {
+                                onAdd(trimmed)
+                                customObjectName = ""
+                            }
+                        }
+                        .disabled(customObjectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .searchable(text: $searchText, prompt: "Search catalogue items")
+            .navigationTitle("Add to \(item.label)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                    .bold()
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Matching Card Row View
+
+struct MatchingCardRowView: View {
+    let match: (card: SavedCardItem, common: [String])
+
+    private var cardImage: UIImage? {
+        guard let fileName = match.card.imageFileName else { return nil }
+        return StorageService.shared.loadImage(fileName: fileName)
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let image = cardImage {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 50, height: 50)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+                    )
+            } else {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.secondary.opacity(0.15))
+                    .frame(width: 50, height: 50)
+                    .overlay {
+                        Image(systemName: "photo")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(match.card.label)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.primary)
+
+                    Spacer()
+
+                    if match.common.isEmpty {
+                        Text("0 common")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.red.opacity(0.15), in: Capsule())
+                            .foregroundStyle(.red)
+                    } else {
+                        Text("\(match.common.count) common")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.15), in: Capsule())
+                            .foregroundStyle(.green)
+                    }
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.secondary)
+                }
+
+                if match.common.isEmpty {
+                    Text("No common objects with this card")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    TagCloudView(tags: match.common, color: .green)
+                }
+            }
+        }
+        .padding(10)
+        .background(match.common.isEmpty ? Color.red.opacity(0.04) : Color.green.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(match.common.isEmpty ? Color.red.opacity(0.2) : Color.green.opacity(0.25), lineWidth: 1)
+        )
+        .contentShape(Rectangle())
     }
 }
 
@@ -736,25 +1007,36 @@ struct ValidationView: View {
                             }
 
                             ForEach(report.invalidPairs) { pair in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text("\(pair.firstItemLabel) ⟷ \(pair.secondItemLabel)")
-                                            .font(.subheadline.bold())
-                                        Spacer()
-                                        Text("0 Matches")
-                                            .font(.caption.bold())
-                                            .foregroundStyle(.red)
+                                NavigationLink(value: pair) {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack {
+                                            Text("\(pair.firstItemLabel) ⟷ \(pair.secondItemLabel)")
+                                                .font(.subheadline.bold())
+                                                .foregroundStyle(.primary)
+                                            Spacer()
+                                            Text("0 Matches")
+                                                .font(.caption.bold())
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background(Color.red.opacity(0.15), in: Capsule())
+                                                .foregroundStyle(.red)
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption2.bold())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Text("Tap to view split comparison • 0 shared objects")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
                                     }
-                                    Text("These two cards do not share any common catalogue object.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    .padding()
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.red.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(Color.red.opacity(0.3), lineWidth: 1)
+                                    )
                                 }
-                                .padding()
-                                .background(Color.red.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .stroke(Color.red.opacity(0.3), lineWidth: 1)
-                                )
+                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -770,19 +1052,34 @@ struct ValidationView: View {
                             }
 
                             ForEach(report.validPairs) { pair in
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack {
-                                        Text("\(pair.firstItemLabel) ⟷ \(pair.secondItemLabel)")
-                                            .font(.subheadline.bold())
-                                        Spacer()
-                                        Text("\(pair.commonObjects.count) common")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
+                                NavigationLink(value: pair) {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        HStack {
+                                            Text("\(pair.firstItemLabel) ⟷ \(pair.secondItemLabel)")
+                                                .font(.subheadline.bold())
+                                                .foregroundStyle(.primary)
+                                            Spacer()
+                                            Text("\(pair.commonObjects.count) common")
+                                                .font(.caption.bold())
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background(Color.green.opacity(0.15), in: Capsule())
+                                                .foregroundStyle(.green)
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption2.bold())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        TagCloudView(tags: pair.commonObjects, color: .green)
                                     }
-                                    TagCloudView(tags: pair.commonObjects, color: .green)
+                                    .padding()
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.green.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(Color.green.opacity(0.25), lineWidth: 1)
+                                    )
                                 }
-                                .padding()
-                                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 8))
+                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -792,6 +1089,355 @@ struct ValidationView: View {
             }
             .padding()
         }
+        .navigationDestination(for: PairMatch.self) { pair in
+            PairComparisonDetailView(pair: pair, model: model)
+        }
+        .navigationDestination(for: SavedCardItem.self) { item in
+            CardItemDetailView(item: item, model: model)
+        }
+    }
+}
+
+// MARK: - Pair Comparison Detail View (Split View)
+
+struct PairComparisonDetailView: View {
+    let pair: PairMatch
+    @ObservedObject var model: ReceiverModel
+
+    private var item1: SavedCardItem? {
+        model.savedItems.first(where: { $0.id == pair.firstItemId })
+    }
+
+    private var item2: SavedCardItem? {
+        model.savedItems.first(where: { $0.id == pair.secondItemId })
+    }
+
+    private var image1: UIImage? {
+        guard let fileName = item1?.imageFileName else { return nil }
+        return StorageService.shared.loadImage(fileName: fileName)
+    }
+
+    private var image2: UIImage? {
+        guard let fileName = item2?.imageFileName else { return nil }
+        return StorageService.shared.loadImage(fileName: fileName)
+    }
+
+    private var commonNormalized: Set<String> {
+        Set(pair.commonObjects.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+    }
+
+    private var uniqueToItem1: [String] {
+        guard let objects = item1?.detectedObjects else { return [] }
+        return objects.filter { !commonNormalized.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+    }
+
+    private var uniqueToItem2: [String] {
+        guard let objects = item2?.detectedObjects else { return [] }
+        return objects.filter { !commonNormalized.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                // Top Status Header Banner
+                if pair.hasCommonObject {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.title2)
+                                .foregroundStyle(.green)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Matching Pair (\(pair.commonObjects.count) Common)")
+                                    .font(.headline)
+                                    .foregroundStyle(.green)
+                                Text("Common object found between \(pair.firstItemLabel) and \(pair.secondItemLabel).")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Shared Object(s):")
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                            TagCloudView(tags: pair.commonObjects, color: .green)
+                        }
+                    }
+                    .padding()
+                    .background(Color.green.opacity(0.1), in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14)
+                            .stroke(Color.green.opacity(0.3), lineWidth: 1)
+                    )
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "xmark.octagon.fill")
+                                .font(.title2)
+                                .foregroundStyle(.red)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("No Common Objects (Mismatch)")
+                                    .font(.headline)
+                                    .foregroundStyle(.red)
+                                Text("Zero matching catalogue objects detected between these two cards.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .padding()
+                    .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14)
+                            .stroke(Color.red.opacity(0.3), lineWidth: 1)
+                    )
+                }
+
+                // Split View Section
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Image(systemName: "square.split.2x1")
+                            .foregroundStyle(.blue)
+                        Text("Split View Comparison")
+                            .font(.headline)
+                    }
+
+                    // Side-by-Side Split View
+                    HStack(alignment: .top, spacing: 12) {
+                        PairItemColumnView(
+                            title: pair.firstItemLabel,
+                            item: item1,
+                            image: image1,
+                            commonNormalized: commonNormalized,
+                            tintColor: .blue,
+                            model: model
+                        )
+
+                        PairItemColumnView(
+                            title: pair.secondItemLabel,
+                            item: item2,
+                            image: image2,
+                            commonNormalized: commonNormalized,
+                            tintColor: .purple,
+                            model: model
+                        )
+                    }
+                }
+
+                // Detailed Objects Breakdown
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Image(systemName: "list.bullet.indent")
+                            .foregroundStyle(.secondary)
+                        Text("Objects Breakdown")
+                            .font(.headline)
+                    }
+
+                    if !pair.commonObjects.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+                                    .font(.caption)
+                                Text("Shared (\(pair.commonObjects.count)):")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.green)
+                            }
+                            TagCloudView(tags: pair.commonObjects, color: .green)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.green.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.green.opacity(0.2), lineWidth: 1)
+                        )
+                    }
+
+                    if !uniqueToItem1.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Image(systemName: "circle.fill")
+                                    .foregroundStyle(.blue)
+                                    .font(.system(size: 8))
+                                Text("Unique to \(pair.firstItemLabel) (\(uniqueToItem1.count)):")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.blue)
+                            }
+                            TagCloudView(tags: uniqueToItem1, color: .blue)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.blue.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.blue.opacity(0.15), lineWidth: 1)
+                        )
+                    }
+
+                    if !uniqueToItem2.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Image(systemName: "circle.fill")
+                                    .foregroundStyle(.purple)
+                                    .font(.system(size: 8))
+                                Text("Unique to \(pair.secondItemLabel) (\(uniqueToItem2.count)):")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.purple)
+                            }
+                            TagCloudView(tags: uniqueToItem2, color: .purple)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.purple.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.purple.opacity(0.15), lineWidth: 1)
+                        )
+                    }
+                }
+                .padding()
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+            }
+            .padding()
+        }
+        .navigationTitle("\(pair.firstItemLabel) vs \(pair.secondItemLabel)")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Pair Item Column View
+
+struct PairItemColumnView: View {
+    let title: String
+    let item: SavedCardItem?
+    let image: UIImage?
+    let commonNormalized: Set<String>
+    let tintColor: Color
+    @ObservedObject var model: ReceiverModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Header with Title and Object Count
+            HStack {
+                Text(title)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(tintColor)
+                    .lineLimit(1)
+                Spacer()
+                if let count = item?.detectedObjects.count {
+                    Text("\(count) obj")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(tintColor.opacity(0.15), in: Capsule())
+                        .foregroundStyle(tintColor)
+                }
+            }
+
+            // Image Display
+            if let img = image {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 140)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+                    )
+            } else {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color.secondary.opacity(0.1))
+                    .frame(height: 140)
+                    .overlay {
+                        VStack(spacing: 4) {
+                            Image(systemName: "photo")
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                            Text("No Image")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+            }
+
+            // Detected Objects Section
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Objects (\(item?.detectedObjects.count ?? 0)):")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.secondary)
+
+                if let objects = item?.detectedObjects, !objects.isEmpty {
+                    ForEach(objects, id: \.self) { obj in
+                        let isCommon = commonNormalized.contains(obj.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                        HStack(spacing: 4) {
+                            if isCommon {
+                                Image(systemName: "checkmark.seal.fill")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.green)
+                            } else {
+                                Circle()
+                                    .fill(Color.secondary.opacity(0.4))
+                                    .frame(width: 5, height: 5)
+                            }
+
+                            Text(obj)
+                                .font(.caption2.weight(isCommon ? .bold : .regular))
+                                .foregroundStyle(isCommon ? Color.green : Color.primary)
+                                .lineLimit(1)
+
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .background(
+                            isCommon ? Color.green.opacity(0.12) : Color.secondary.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: 6)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(isCommon ? Color.green.opacity(0.3) : Color.clear, lineWidth: 1)
+                        )
+                    }
+                } else {
+                    Text("No objects detected")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .italic()
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            // Link to full card detail
+            if let cardItem = item {
+                NavigationLink(value: cardItem) {
+                    HStack(spacing: 4) {
+                        Text("View Card")
+                        Image(systemName: "chevron.right")
+                    }
+                    .font(.caption2.bold())
+                    .foregroundStyle(tintColor)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(tintColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(tintColor.opacity(0.25), lineWidth: 1)
+        )
     }
 }
 
@@ -1022,6 +1668,7 @@ struct FilterChip: View {
 
 struct ReceiverDuplicateMatchModalView: View {
     let matchInfo: ItemMatchInfo
+    @ObservedObject var model: ReceiverModel
     let onDismiss: () -> Void
 
     var body: some View {
@@ -1128,6 +1775,25 @@ struct ReceiverDuplicateMatchModalView: View {
                     .padding()
                     .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
 
+                    // Quick navigation to matched item details if available
+                    if let matchedId = matchInfo.matchedItemId,
+                       let matchedItem = model.savedItems.first(where: { $0.id == matchedId }) {
+                        NavigationLink(value: matchedItem) {
+                            HStack {
+                                Image(systemName: "photo.stack.fill")
+                                Text("View \(matchedItem.label) Details")
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                            }
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(Color.blue, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     Button {
                         onDismiss()
                     } label: {
@@ -1136,13 +1802,15 @@ struct ReceiverDuplicateMatchModalView: View {
                             .frame(maxWidth: .infinity)
                             .padding()
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.blue)
+                    .buttonStyle(.bordered)
                 }
                 .padding()
             }
             .navigationTitle("Match Found")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: SavedCardItem.self) { item in
+                CardItemDetailView(item: item, model: model)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") {

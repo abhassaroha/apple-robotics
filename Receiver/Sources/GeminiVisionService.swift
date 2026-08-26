@@ -197,20 +197,41 @@ public final class GeminiVisionService: @unchecked Sendable {
 
         AppLogger.shared.log(.vision, "🌐 [VISION MODE: LIVE API] Detecting objects via Gemini API (\(modelName)) against \(catalogue.count) catalogue item(s)...")
 
-        let catalogueListString = catalogueNames.joined(separator: ", ")
-        let prompt = """
-        You are an expert visual object identifier.
-        Here is the known catalogue of valid object names:
-        [\(catalogueListString)]
+        let prompt: String
+        if !catalogueNames.isEmpty {
+            let catalogueListString = catalogueNames.map { "\"\($0)\"" }.joined(separator: ", ")
+            prompt = """
+            You are an expert visual object identifier performing closed-set recognition.
 
-        Inspect this card/image carefully. Identify all objects from the known catalogue that appear in the image (they may be rotated, scaled, or in different orientations).
-        Output ONLY a JSON object strictly adhering to this structure:
-        {
-          "detectedObjects": [
-            "Exact Match Name From Catalogue"
-          ]
+            OFFICIAL CATALOGUE OF VALID OBJECTS:
+            [\(catalogueListString)]
+
+            INSTRUCTIONS & CONSTRAINTS:
+            1. Inspect this image/card carefully. Objects may be rotated, scaled, mirrored, or in any orientation.
+            2. ONLY identify and return objects from the OFFICIAL CATALOGUE above.
+            3. Do NOT include, hallucinate, or describe any objects, shapes, background items, or symbols that are NOT in the catalogue list.
+            4. If a symbol in the image does not match any item in the catalogue, completely IGNORE it.
+            5. Use the EXACT string name as written in the catalogue.
+
+            Output ONLY a valid JSON object strictly matching this schema:
+            {
+              "detectedObjects": [
+                "Exact Name From Catalogue"
+              ]
+            }
+            """
+        } else {
+            prompt = """
+            You are an expert visual object identifier.
+            Inspect this card/image carefully. Identify all distinct symbols and objects that appear in the image (they may be rotated, scaled, or in different orientations).
+            Output ONLY a valid JSON object strictly matching this schema:
+            {
+              "detectedObjects": [
+                "Object Name"
+              ]
+            }
+            """
         }
-        """
 
         let rawJSON = try await callGeminiVision(prompt: prompt, imageJPEG: imageJPEG)
         let detected = try parseItemDetectionResponse(rawJSON, validCatalogueNames: catalogueNames)
@@ -355,17 +376,19 @@ public final class GeminiVisionService: @unchecked Sendable {
     }
 
     private func matchToCatalogue(_ rawItems: [String], catalogue: [String]) -> [String] {
-        guard !catalogue.isEmpty else { return rawItems }
+        guard !catalogue.isEmpty else {
+            return Array(Set(rawItems.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
+        }
         var result: [String] = []
         for raw in rawItems {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
             if let exact = catalogue.first(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
                 result.append(exact)
             } else if let partial = catalogue.first(where: { $0.localizedCaseInsensitiveContains(trimmed) || trimmed.localizedCaseInsensitiveContains($0) }) {
                 result.append(partial)
-            } else {
-                result.append(trimmed)
             }
+            // Non-matching items are intentionally dropped to enforce closed-set catalogue matching
         }
         return Array(Set(result)).sorted()
     }

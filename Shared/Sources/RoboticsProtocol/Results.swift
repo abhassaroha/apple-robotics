@@ -136,7 +136,7 @@ public struct SavedCardItem: Codable, Identifiable, Sendable, Equatable, Hashabl
     }
 }
 
-public struct PairMatch: Codable, Sendable, Equatable, Identifiable {
+public struct PairMatch: Codable, Sendable, Equatable, Identifiable, Hashable {
     public var id: String { "\(firstItemId)-\(secondItemId)" }
     public let firstItemId: String
     public let firstItemLabel: String

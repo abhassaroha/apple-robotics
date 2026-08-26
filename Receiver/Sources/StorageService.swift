@@ -129,6 +129,25 @@ public final class StorageService: @unchecked Sendable {
         }
     }
 
+    public func updateCardItem(id: String, detectedObjects: [String]) -> SavedCardItem? {
+        queue.sync {
+            var items = internalLoadItems()
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return nil }
+            let existing = items[index]
+            let updated = SavedCardItem(
+                id: existing.id,
+                label: existing.label,
+                detectedObjects: detectedObjects,
+                timestamp: existing.timestamp,
+                imageFileName: existing.imageFileName
+            )
+            items[index] = updated
+            internalSaveItems(items)
+            AppLogger.shared.log(.storage, "Updated item '\(updated.label)' (\(id)) with \(detectedObjects.count) object(s)")
+            return updated
+        }
+    }
+
     public func deleteItem(id: String) {
         queue.sync {
             var items = internalLoadItems()
